@@ -1,0 +1,10 @@
+mineru>=4.0,<5
+fastapi
+uvicorn[standard]
+python-multipart
+markdown-it-py
+mdit-py-plugins
+latex2mathml
+lxml
+pillow
+pypdfium2

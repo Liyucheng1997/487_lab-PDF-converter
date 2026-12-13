@@ -1,0 +1,8 @@
+{
+  "name": "pdf2epub-tools",
+  "private": true,
+  "description": "公式转换（LaTeX → MathML / SVG）",
+  "dependencies": {
+    "mathjax-full": "^3.2.2"
+  }
+}

@@ -1,0 +1,131 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>PDF 转 EPUB</title>
+<script>
+  (function () {
+    var t = localStorage.getItem('theme');
+    if (!t) t = matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
+    document.documentElement.dataset.theme = t;
+  })();
+</script>
+<link rel="stylesheet" href="/static/tokens.css">
+<link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+<div id="app">
+  <header class="titlebar">
+    <div class="logo-mark" aria-hidden="true">
+      <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 19.5v-15A2.5 2.5 0 0 1 6.5 2H20v20H6.5a2.5 2.5 0 0 1 0-5H20"/></svg>
+    </div>
+    <div class="brand">
+      <div class="brand-name">PDF 转 EPUB</div>
+      <div class="brand-sub">扫描版电子书转换</div>
+    </div>
+    <div class="spacer"></div>
+    <div id="sysStatus" class="sys-status"></div>
+    <button id="themeBtn" class="tb-round" title="切换深色 / 浅色" aria-label="切换深色或浅色模式"></button>
+  </header>
+
+  <main class="page">
+    <section class="hero">
+      <h1>把扫描版 PDF 变成<span class="hl">可调字体、可复制</span>的电子书</h1>
+      <p>本机 OCR 识别版面、图片、公式和代码，再由 Claude Opus 5.5 对照扫描页逐页校对并重新排版，生成 EPUB。</p>
+    </section>
+
+    <section id="drop" class="card drop" tabindex="0" role="button" aria-label="选择或拖入 PDF 文件">
+      <input id="file" type="file" accept="application/pdf,.pdf" multiple hidden>
+      <div class="drop-icon" aria-hidden="true">
+        <svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><path d="M17 8l-5-5-5 5"/><path d="M12 3v12"/></svg>
+      </div>
+      <div class="drop-title">把 PDF 拖到这里</div>
+      <div class="drop-sub">或者点击选择文件，可以一次放多本，会按顺序转换</div>
+      <button class="btn btn-primary" id="pick" type="button">选择 PDF</button>
+    </section>
+
+    <section class="card settings">
+      <div class="set-row">
+        <div class="set-label">
+          <div class="set-name">OCR 识别</div>
+          <div class="set-hint" id="hint-tier"></div>
+        </div>
+        <div class="seg" data-opt="tier">
+          <button data-v="basic">基础</button><button data-v="standard">标准</button><button data-v="advanced">高级</button>
+        </div>
+      </div>
+      <div class="set-row">
+        <div class="set-label">
+          <div class="set-name">Opus 5.5 校对</div>
+          <div class="set-hint" id="hint-proofread"></div>
+        </div>
+        <div class="seg" data-opt="proofread">
+          <button data-v="vision">对照扫描页</button><button data-v="text">仅文本</button><button data-v="off">不校对</button>
+        </div>
+      </div>
+      <div class="set-more" id="more" hidden>
+        <div class="set-row">
+          <div class="set-label">
+            <div class="set-name">思考强度</div>
+            <div class="set-hint" id="hint-effort"></div>
+          </div>
+          <div class="seg" data-opt="effort">
+            <button data-v="low">低</button><button data-v="medium">中</button><button data-v="high">高</button>
+          </div>
+        </div>
+        <div class="set-row">
+          <div class="set-label">
+            <div class="set-name">公式格式</div>
+            <div class="set-hint" id="hint-math"></div>
+          </div>
+          <div class="seg" data-opt="math">
+            <button data-v="mathml">MathML</button><button data-v="svg">SVG 图片</button>
+          </div>
+        </div>
+        <div class="set-row">
+          <div class="set-label">
+            <div class="set-name">同时校对的批数</div>
+            <div class="set-hint">越多越快，但更容易触发订阅的限流</div>
+          </div>
+          <div class="seg" data-opt="concurrency">
+            <button data-v="1">1</button><button data-v="2">2</button><button data-v="3">3</button><button data-v="4">4</button><button data-v="6">6</button>
+          </div>
+        </div>
+        <div class="set-row">
+          <div class="set-label">
+            <div class="set-name">页码范围</div>
+            <div class="set-hint">留空转换整本；先用 1-20 试一小段，可以检验效果、少花额度</div>
+          </div>
+          <input id="pages" class="input pages-input" placeholder="例如 1-20" inputmode="numeric" autocomplete="off">
+        </div>
+        <div class="set-row">
+          <div class="set-label">
+            <div class="set-name">封面</div>
+            <div class="set-hint">用 PDF 的第一页作为电子书封面</div>
+          </div>
+          <div class="seg" data-opt="cover">
+            <button data-v="true">使用</button><button data-v="false">不用</button>
+          </div>
+        </div>
+      </div>
+      <button class="more-btn" id="moreBtn" type="button" aria-expanded="false">更多设置</button>
+    </section>
+
+    <section class="jobs-head" id="jobsHead" hidden>
+      <h2>转换任务</h2>
+      <span class="muted tabular" id="jobsCount"></span>
+    </section>
+    <section id="jobs" class="jobs"></section>
+    <section id="empty" class="empty">
+      <svg width="34" height="34" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M14.5 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7.5L14.5 2z"/><path d="M14 2v6h6"/></svg>
+      <div>还没有转换任务</div>
+    </section>
+  </main>
+</div>
+
+<div class="drag-veil" id="veil"><div class="drag-veil-box">松开鼠标，开始转换</div></div>
+<div class="toast-host" id="toasts"></div>
+<script src="/static/app.js"></script>
+</body>
+</html>
