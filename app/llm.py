@@ -1,4 +1,4 @@
-"""通过本机 Claude Code CLI 调用 Opus 5.5。
+"""通过本机 Claude Code CLI 调用 Claude 模型。
 
 走的是 `claude` 命令当前登录的订阅额度（claude.ai 登录），不使用 API Key：
 子进程里会主动去掉 ANTHROPIC_API_KEY / ANTHROPIC_AUTH_TOKEN，防止误走按量计费。
@@ -16,7 +16,7 @@ import time
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from .config import CLAUDE_MODEL, LLM_CWD
+from .config import LLM_CWD, MODELS
 
 
 class LLMError(Exception):
@@ -143,15 +143,16 @@ def call_claude(
     system: str,
     blocks: list[dict],
     *,
-    effort: str = "medium",
-    timeout: int = 1500,
+    model: str = "sonnet",
+    effort: str = "low",
+    timeout: int = 900,
     registry: ProcRegistry | None = None,
 ) -> LLMResult:
-    """发起一次无工具、单轮的 Opus 5.5 请求，返回模型输出的文本。"""
+    """发起一次无工具、单轮的请求，返回模型输出的文本。model 是 haiku / sonnet / opus。"""
     exe = find_claude()
     cmd = [
         exe, "-p",
-        "--model", CLAUDE_MODEL,
+        "--model", MODELS.get(model, model),
         "--effort", effort,
         "--safe-mode",                 # 不加载 CLAUDE.md / 技能 / 插件 / 钩子 / MCP，登录信息照常使用
         "--tools", "",                 # 纯文本任务，不给任何工具
@@ -224,13 +225,13 @@ def call_claude(
     )
 
 
-def call_with_retry(system: str, blocks: list[dict], *, effort: str, registry: ProcRegistry | None = None,
-                    attempts: int = 3, on_retry=None) -> LLMResult:
+def call_with_retry(system: str, blocks: list[dict], *, model: str = "sonnet", effort: str = "low",
+                    registry: ProcRegistry | None = None, attempts: int = 3, on_retry=None) -> LLMResult:
     """普通错误自动重试；额度错误直接上抛，由任务暂停后等用户继续。"""
     last: Exception | None = None
     for i in range(attempts):
         try:
-            return call_claude(system, blocks, effort=effort, registry=registry)
+            return call_claude(system, blocks, model=model, effort=effort, registry=registry)
         except (QuotaError, Cancelled):
             raise
         except LLMError as e:

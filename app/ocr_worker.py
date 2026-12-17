@@ -1,7 +1,8 @@
 """OCR 子进程：用 MinerU 逐批识别 PDF 页面，按页保存结果。
 
 单独放在一个进程里，是因为 OCR 模型占用显存、内部还会再开子进程渲染 PDF，
-和网页服务隔离开更稳；进度通过标准输出的 JSON 行汇报给主进程。
+和网页服务隔离开更稳；进度通过标准输出的 JSON 行汇报给主进程。主进程会同时开
+几个这样的子进程分担页面（显卡跑一个进程时吃不满，实测三个进程的总速度是一个的两倍多）。
 
     python -m app.ocr_worker --pdf book.pdf --out data/jobs/<id> --tier standard --pages 1-50
 """
@@ -9,10 +10,8 @@ from __future__ import annotations
 
 import argparse
 import json
-import shutil
+import os
 import sys
-import tempfile
-import time
 from pathlib import Path
 
 
@@ -41,28 +40,14 @@ def parse_page_spec(spec: str, total: int) -> list[int]:
     return sorted(pages)
 
 
-def render_page_images(pdf: Path, pages: list[int], out_dir: Path, long_side: int = 2000):
-    """把页面渲染成 JPEG，供 Opus 对照校对和做封面。"""
-    import pypdfium2 as pdfium
+def render_dpi(sizes: list[tuple[float, float]]) -> int:
+    """按页面尺寸选渲染分辨率。
 
-    out_dir.mkdir(parents=True, exist_ok=True)
-    doc = pdfium.PdfDocument(str(pdf))
-    try:
-        for n, p in enumerate(pages, 1):
-            target = out_dir / f"p{p:04d}.jpg"
-            if not target.exists():
-                page = doc[p - 1]
-                w, h = page.get_size()
-                scale = min(long_side / max(w, h), 4.0)
-                img = page.render(scale=scale).to_pil().convert("RGB")
-                tmp = target.with_suffix(".tmp")
-                img.save(tmp, "JPEG", quality=82, optimize=True)
-                tmp.replace(target)
-                page.close()
-            if n % 5 == 0 or n == len(pages):
-                emit(event="render", done=n, total=len(pages))
-    finally:
-        doc.close()
+    扫描版 PDF 的页面尺寸常常标得很大（一页几十英寸），按默认 200 DPI 渲染会把图放大到
+    远超扫描原图的分辨率，白白拖慢识别。这里把长边控制在 2600 像素左右。
+    """
+    edge = max((max(w, h) for w, h in sizes), default=842.0)
+    return int(max(72, min(200, round(2600 / (edge / 72)))))
 
 
 _SKIP_TYPES = {"header", "footer", "page_number", "page_footnote", "aside_text", "footnote"}
@@ -95,18 +80,15 @@ def run(args) -> int:
 
     doc = pdfium.PdfDocument(str(pdf))
     total_pages = len(doc)
-    doc.close()
     pages = parse_page_spec(args.pages, total_pages)
+    sizes = {p: doc[p - 1].get_size() for p in pages}
+    doc.close()
     if not pages:
         emit(event="error", message="页码范围内没有页面")
         return 2
-    emit(event="info", total_pages=total_pages, selected=len(pages))
-
-    render_page_images(pdf, pages, out / "pages")
 
     todo = [p for p in pages if not (page_dir / f"p{p:04d}.json").exists()]
-    done = len(pages) - len(todo)
-    emit(event="ocr", done=done, total=len(pages))
+    emit(event="ocr", pages=[p for p in pages if p not in set(todo)])
     if not todo:
         return 0
 
@@ -123,10 +105,11 @@ def run(args) -> int:
         else:
             batches.append([p])
 
-    t_start = time.time()
     try:
         for batch in batches:
             rng = f"{batch[0]}-{batch[-1]}"
+            dpi = str(render_dpi([sizes[p] for p in batch]))
+            os.environ["MINERU_PDF_RENDER_DPI"] = os.environ["DOCVORTEX_PDF_RENDER_DPI"] = dpi
             result = parser.parse(str(pdf), page_range=rng)
             middle, assets = materialize_middle(result.middle_json)
             for rel, payload in assets.items():
@@ -144,8 +127,7 @@ def run(args) -> int:
             for p in batch:           # 解析器没有返回的页（空白页等）也落盘，避免反复重试
                 if p not in seen:
                     _write_json(page_dir / f"p{p:04d}.json", page_record(p, "", []))
-            done += len(batch)
-            emit(event="ocr", done=done, total=len(pages), secs=round(time.time() - t_start, 1))
+            emit(event="ocr", pages=batch)
     finally:
         try:
             parser.close()

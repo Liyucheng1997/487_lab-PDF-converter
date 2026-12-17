@@ -32,7 +32,7 @@
   <main class="page">
     <section class="hero">
       <h1>把扫描版 PDF 变成<span class="hl">可调字体、可复制</span>的电子书</h1>
-      <p>本机 OCR 识别版面、图片、公式和代码，再由 Claude Opus 5.5 对照扫描页逐页校对并重新排版，生成 EPUB。</p>
+      <p>本机 OCR 识别版面、图片、公式和代码，Claude 边识别边找错字、接合跨页段落，程序统一排版并生成 EPUB。</p>
     </section>
 
     <section id="drop" class="card drop" tabindex="0" role="button" aria-label="选择或拖入 PDF 文件">
@@ -57,21 +57,21 @@
       </div>
       <div class="set-row">
         <div class="set-label">
-          <div class="set-name">Opus 5.5 校对</div>
+          <div class="set-name">校对</div>
           <div class="set-hint" id="hint-proofread"></div>
         </div>
         <div class="seg" data-opt="proofread">
-          <button data-v="vision">对照扫描页</button><button data-v="text">仅文本</button><button data-v="off">不校对</button>
+          <button data-v="fast">快速</button><button data-v="careful">精校</button><button data-v="off">不校对</button>
         </div>
       </div>
       <div class="set-more" id="more" hidden>
         <div class="set-row">
           <div class="set-label">
-            <div class="set-name">思考强度</div>
-            <div class="set-hint" id="hint-effort"></div>
+            <div class="set-name">校对模型</div>
+            <div class="set-hint" id="hint-model"></div>
           </div>
-          <div class="seg" data-opt="effort">
-            <button data-v="low">低</button><button data-v="medium">中</button><button data-v="high">高</button>
+          <div class="seg" data-opt="model">
+            <button data-v="haiku">Haiku</button><button data-v="sonnet">Sonnet</button><button data-v="opus">Opus</button>
           </div>
         </div>
         <div class="set-row">
@@ -89,13 +89,13 @@
             <div class="set-hint">越多越快，但更容易触发订阅的限流</div>
           </div>
           <div class="seg" data-opt="concurrency">
-            <button data-v="1">1</button><button data-v="2">2</button><button data-v="3">3</button><button data-v="4">4</button><button data-v="6">6</button>
+            <button data-v="2">2</button><button data-v="4">4</button><button data-v="6">6</button><button data-v="8">8</button>
           </div>
         </div>
         <div class="set-row">
           <div class="set-label">
             <div class="set-name">页码范围</div>
-            <div class="set-hint">留空转换整本；先用 1-20 试一小段，可以检验效果、少花额度</div>
+            <div class="set-hint">留空转换整本；先用 1-20 试一小段，一两分钟就能看到效果</div>
           </div>
           <input id="pages" class="input pages-input" placeholder="例如 1-20" inputmode="numeric" autocomplete="off">
         </div>

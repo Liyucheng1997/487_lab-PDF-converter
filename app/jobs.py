@@ -15,7 +15,7 @@ from .llm import Cancelled, ProcRegistry
 from .pipeline import Paused, run_job
 
 STAGES = ["ocr", "outline", "proofread", "build"]
-WEIGHTS = {"ocr": 0.33, "outline": 0.04, "proofread": 0.60, "build": 0.03}
+WEIGHTS = {"ocr": 0.55, "outline": 0.03, "proofread": 0.37, "build": 0.05}
 QUOTA_RETRY_SECONDS = 15 * 60
 
 
@@ -25,6 +25,9 @@ class Job:
         self.id = job_id
         self.filename = filename
         self.options = {**DEFAULT_OPTIONS, **(options or {})}
+        if self.options.get("proofread") not in ("off", "fast", "careful"):      # 第一版的 vision / text
+            self.options["proofread"] = "fast"
+        self.options.pop("effort", None)
         self.dir = JOBS_DIR / job_id
         self.pdf_path = self.dir / "source.pdf"
         self.status = "queued"          # queued / running / paused / done / error / canceled
@@ -100,7 +103,7 @@ class Job:
             return 100.0
         weights = dict(WEIGHTS)
         if self.options.get("proofread") == "off":
-            weights = {"ocr": 0.95, "outline": 0, "proofread": 0, "build": 0.05}
+            weights = {"ocr": 0.94, "outline": 0, "proofread": 0, "build": 0.06}
         total = 0.0
         for s in STAGES:
             st = self.stages[s]
@@ -109,16 +112,20 @@ class Job:
         return round(total * 100, 1)
 
     def eta(self) -> int | None:
-        if self.status != "running" or self.stage not in ("ocr", "proofread"):
+        """剩余时间。OCR 和校对同时进行，取两者中更晚结束的那个。"""
+        if self.status != "running":
             return None
-        st = self.stages[self.stage]
-        gained = st["done"] - st.get("base_done", 0)
-        if not st.get("base_at") or gained <= 0 or not st["total"]:
-            return None
-        rate = (st["at"] - st["base_at"]) / gained if st["at"] > st["base_at"] else 0
-        if rate <= 0:
-            return None
-        return int(rate * (st["total"] - st["done"]))
+        best = None
+        for s in ("ocr", "proofread"):
+            st = self.stages[s]
+            if not st["total"] or st["done"] >= st["total"]:
+                continue
+            gained = st["done"] - st.get("base_done", 0)
+            if not st.get("base_at") or gained < 8 or st["at"] <= st["base_at"]:
+                return None
+            left = (st["at"] - st["base_at"]) / gained * (st["total"] - st["done"])
+            best = max(best or 0, left)
+        return int(best) if best is not None else None
 
     def to_dict(self) -> dict:
         running_for = (time.time() - self.started) if self.status == "running" and self.started else 0
@@ -237,7 +244,7 @@ class JobManager:
                 st.pop("base_at", None)
                 st.pop("base_done", None)
             job.message = "开始转换"
-            job.log(f"开始处理（OCR 档位 {job.options['tier']}，校对 {job.options['proofread']}，强度 {job.options['effort']}）")
+            job.log(f"开始处理（OCR 档位 {job.options['tier']}，校对 {job.options.get('proofread')}，模型 {job.options.get('model')}）")
             job.touch(force=True)
             try:
                 run_job(job)
@@ -252,7 +259,7 @@ class JobManager:
                 job.status = "paused"
                 job.pause_reason = "quota"
                 job.paused_at = time.time()
-                job.message = f"{e}。已完成的部分已保存，约 15 分钟后自动重试，也可以手动点“继续”。"
+                job.message = f"{e}。已完成的部分已保存，约 15 分钟后自动重试；也可以点“直接生成”，没校对到的部分用 OCR 原文。"
                 job.log(f"暂停：{e}")
             except Exception as e:  # noqa: BLE001
                 if job.registry.cancelled.is_set():
@@ -264,6 +271,7 @@ class JobManager:
                     job.message = "转换出错"
                     job.log("出错：" + traceback.format_exc())
             finally:
+                job.options.pop("finish_now", None)
                 job.elapsed += time.time() - job.started
                 job.started = 0.0
                 if job.id in self.jobs:

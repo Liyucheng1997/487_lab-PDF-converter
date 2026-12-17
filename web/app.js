@@ -52,14 +52,14 @@ const HINTS = {
     advanced: '在标准档基础上做更多推理，更慢，适合版面复杂或扫描质量差的书',
   },
   proofread: {
-    vision: '最准。Opus 逐页对照扫描图像改错字、修公式和代码，消耗的订阅额度较多',
-    text: '只看 OCR 文本做校对和排版，更快、更省额度，但发现不了 OCR 漏掉的内容',
-    off: '不调用 Opus，直接用 OCR 结果生成 EPUB，可以先快速看看效果',
+    fast: '推荐。模型只看 OCR 文本、只输出要改的地方，和 OCR 同时进行；拿不准的页才调原图核对。一本 300 页的书约消耗 40 万 tokens',
+    careful: '每一页都把扫描图发给模型对照，适合公式、表格密集或扫描质量差的书。额度消耗约为快速的 4 倍',
+    off: '不调用模型，OCR 结果由程序整理后直接生成 EPUB，不消耗订阅额度',
   },
-  effort: {
-    low: '最快、最省额度，适合扫描清晰的纯文字书',
-    medium: '默认。速度和准确度比较均衡',
-    high: '更仔细，适合公式、代码密集的技术书，耗时和额度都更多',
+  model: {
+    haiku: '最省额度，能改掉大部分明显的错字',
+    sonnet: '推荐。又快又准，额度消耗适中',
+    opus: '最仔细，额度消耗约为 Sonnet 的数倍，适合篇幅不大的重要书稿',
   },
   math: {
     mathml: '矢量公式，跟随阅读器的字号和深色模式。Apple Books、Calibre、Koodo Reader、Kindle 都支持',
@@ -67,13 +67,13 @@ const HINTS = {
   },
 };
 const options = Object.assign(
-  { tier: 'standard', proofread: 'vision', effort: 'medium', math: 'mathml', concurrency: 3, cover: true, pages: '' },
-  JSON.parse(localStorage.getItem('options') || '{}'),
+  { tier: 'standard', proofread: 'fast', model: 'sonnet', math: 'mathml', concurrency: 4, cover: true, pages: '' },
+  JSON.parse(localStorage.getItem('options2') || '{}'),
 );
 options.pages = '';
 function saveOptions() {
   const { pages, ...rest } = options;
-  localStorage.setItem('options', JSON.stringify(rest));
+  localStorage.setItem('options2', JSON.stringify(rest));
 }
 function paintOptions() {
   document.querySelectorAll('.seg[data-opt]').forEach((seg) => {
@@ -120,7 +120,7 @@ async function loadStatus() {
     const claudeOk = c.ok && c.authMethod === 'claude.ai';
     host.append(el('span', { class: 'sys-item', title: claudeOk ? '校对通过本机 Claude Code 的登录状态调用，计入订阅额度' : '请在终端运行 claude，然后输入 /login 用订阅账号登录' },
       el('span', { class: 'dot ' + (claudeOk ? 'ok' : 'bad') }),
-      el('span', { class: 'sys-text', text: claudeOk ? `Opus 5.5 · ${sub}` : (c.ok ? 'Claude 不是订阅登录' : 'Claude 未登录') })));
+      el('span', { class: 'sys-text', text: claudeOk ? `Claude · ${sub}` : (c.ok ? 'Claude 不是订阅登录' : 'Claude 未登录') })));
     const ocrOk = s.ocr && s.ocr.standard;
     host.append(el('span', { class: 'sys-item', title: ocrOk ? 'OCR 模型已下载到 data/mineru' : '第一次转换时会自动下载约 3 GB 的 OCR 模型' },
       el('span', { class: 'dot ' + (ocrOk ? 'ok' : 'warn') }),
@@ -247,7 +247,7 @@ function stepValue(job, key) {
   const off = job.options && job.options.proofread === 'off';
   if ((key === 'outline' || key === 'proofread') && off) return '已关闭';
   if (key === 'ocr') return st.total ? `${st.done} / ${st.total} 页` : '等待中';
-  if (key === 'proofread') return st.total ? `${st.done} / ${st.total} 批` : '等待中';
+  if (key === 'proofread') return st.total ? `${st.done} / ${st.total} 页` : '等待中';
   if (st.total && st.done >= st.total) return '完成';
   return job.stage === key && job.status === 'running' ? '进行中' : '等待中';
 }
@@ -271,7 +271,8 @@ function paintJob(job) {
     const st = (job.stages || {})[key] || {};
     const s = c.steps[key];
     const finished = job.status === 'done' || (st.total > 0 && st.done >= st.total);
-    s.root.className = 'step' + (job.status === 'running' && job.stage === key ? ' active' : finished ? ' finished' : '');
+    const working = job.status === 'running' && !finished && (job.stage === key || (st.total > 0 && (key === 'ocr' || st.done > 0)));
+    s.root.className = 'step' + (working ? ' active' : finished ? ' finished' : '');
     s.val.textContent = stepValue(job, key);
   }
 
@@ -284,6 +285,10 @@ function paintJob(job) {
     if (st.images) bits.push(`${st.images} 张图`);
     if (st.formulas) bits.push(`${st.formulas} 个公式`);
     msg = bits.join(' · ');
+    const fixed = (st.fix || 0) + (st.set || 0);
+    if (fixed) bits.push(`改正 ${fixed} 处`);
+    msg = bits.join(' · ');
+    if (st.raw_pages) msg += `${msg ? ' · ' : ''}${st.raw_pages} 页未校对`;
     if (job.warnings) msg += `${msg ? ' · ' : ''}${job.warnings} 处提醒，详见日志`;
   } else msg = job.message || '';
   c.msg.textContent = msg;
@@ -292,12 +297,15 @@ function paintJob(job) {
 
   const info = [];
   if (job.elapsed) info.push('用时 ' + fmtTime(job.elapsed));
-  if (job.status === 'running' && job.eta != null) info.push('本阶段还需' + fmtEta(job.eta));
+  if (job.status === 'running' && job.eta != null) info.push('还需' + fmtEta(job.eta));
   const u = job.usage || {};
-  if (u.calls) info.push(`Opus 调用 ${u.calls} 次 · 输入 ${fmtTok(u.input_tokens)} / 输出 ${fmtTok(u.output_tokens)} tokens`);
+  if (u.calls) info.push(`模型调用 ${u.calls} 次 · 输入 ${fmtTok(u.input_tokens)} / 输出 ${fmtTok(u.output_tokens)} tokens`);
   c.info.textContent = info.join(' · ');
 
-  const key = job.status + '|' + Object.keys(job.outputs || {}).join(',');
+  const ocr = (job.stages || {}).ocr || {};
+  const canFinish = ocr.total > 0 && ocr.done >= ocr.total && (job.options || {}).proofread !== 'off';
+  const rawPages = (job.stats || {}).raw_pages || 0;
+  const key = [job.status, Object.keys(job.outputs || {}).join(','), canFinish, rawPages > 0].join('|');
   if (key !== c.actionsKey) {
     c.actionsKey = key;
     c.actions.innerHTML = '';
@@ -305,22 +313,24 @@ function paintJob(job) {
     const btn = (text, cls, fn) => el('button', { class: 'btn btn-sm ' + cls, type: 'button', text, onclick: fn });
     const id = job.id;
     if (job.status === 'done') {
-      c.actions.append(
+      c.actions.append(...[
         btn('日志', 'btn-ghost', () => showLog(id)),
         btn('删除', 'btn-danger', () => confirmDelete(id)),
+        rawPages > 0 ? btn('补做校对', '', () => post(`/api/jobs/${id}/resume`)) : null,
         btn('打开文件夹', '', () => post(`/api/jobs/${id}/open-folder`)),
         btn('预览', '', () => window.open(`/api/jobs/${id}/preview/nav.xhtml`, '_blank')),
         btn('Markdown', '', () => download(id, 'md')),
         btn('下载 EPUB', 'btn-primary', () => download(id, 'epub')),
-      );
+      ].filter(Boolean));
     } else if (job.status === 'running' || job.status === 'queued') {
       c.actions.append(btn('日志', 'btn-ghost', () => showLog(id)), btn('取消', '', () => post(`/api/jobs/${id}/cancel`)));
     } else {
-      c.actions.append(
+      c.actions.append(...[
         btn('日志', 'btn-ghost', () => showLog(id)),
         btn('删除', 'btn-danger', () => confirmDelete(id)),
+        canFinish && job.status !== 'error' ? btn('直接生成', '', () => post(`/api/jobs/${id}/finish`)) : null,
         btn(job.status === 'error' ? '重试' : '继续', 'btn-primary', () => post(`/api/jobs/${id}/resume`)),
-      );
+      ].filter(Boolean));
     }
   }
   return c.root;

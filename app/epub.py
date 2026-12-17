@@ -141,7 +141,7 @@ def iter_headings(md: str):
 def split_sections(md: str, max_chars: int = 120_000) -> list[tuple[str, str]]:
     """按最高一级标题把全书切成若干文件；过长的章再按下一级标题切。返回 [(标题, markdown)]。"""
     lines = md.split("\n")
-    heads = list(iter_headings(md))
+    heads = [h for h in iter_headings(md) if h[1] <= 4]      # 5、6 级是不进目录的小标题，不用来分章
     if not heads:
         return [("正文", md)]
     top = min(lv for _, lv, _ in heads)
@@ -523,7 +523,8 @@ def build_epub(md_text: str, image_dir: Path, out_path: Path, meta: BookMeta, *,
         if not heads and n == 1:
             flat_toc.append(TocItem(1, title, name))
         for level, text, hid in heads:
-            flat_toc.append(TocItem(level, text, f"{name}#{hid}"))
+            if level <= 4:
+                flat_toc.append(TocItem(level, text, f"{name}#{hid}"))
 
     # 公式统一转换，再回填占位符
     results = convert_math([{"tex": m["tex"], "display": m["display"]} for m in r.math], math_format, log)

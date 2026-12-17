@@ -13,7 +13,7 @@ from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse, PlainTextResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 
-from .config import CLAUDE_MODEL, DEFAULT_OPTIONS, MINERU_HOME, TOOLS_DIR, WEB_DIR
+from .config import DEFAULT_OPTIONS, MINERU_HOME, MODEL_NAMES, TOOLS_DIR, WEB_DIR
 from .jobs import JobManager
 from .llm import auth_status
 
@@ -22,8 +22,9 @@ manager = JobManager()
 
 _ALLOWED = {
     "tier": {"basic", "standard", "advanced"},
-    "proofread": {"vision", "text", "off"},
-    "effort": {"low", "medium", "high"},
+    "proofread": {"fast", "careful", "off"},
+    "model": {"haiku", "sonnet", "opus"},
+    "ocr_workers": {"auto", "1", "2", "3"},
     "math": {"mathml", "svg"},
 }
 
@@ -35,11 +36,11 @@ def clean_options(raw: str) -> dict:
         data = {}
     opts = dict(DEFAULT_OPTIONS)
     for k, allowed in _ALLOWED.items():
-        if data.get(k) in allowed:
-            opts[k] = data[k]
+        if str(data.get(k)) in allowed:
+            opts[k] = str(data[k])
     opts["cover"] = bool(data.get("cover", True))
     try:
-        opts["concurrency"] = max(1, min(8, int(data.get("concurrency", 3))))
+        opts["concurrency"] = max(1, min(8, int(data.get("concurrency", DEFAULT_OPTIONS["concurrency"]))))
     except (TypeError, ValueError):
         pass
     pages = str(data.get("pages") or "").strip().replace("，", ",").replace("—", "-").replace("–", "-").replace(" ", "")
@@ -62,7 +63,7 @@ def status():
     have_basic = (models / "MinerU-4_models_onnx" / ".mineru_files.json").exists()
     have_vlm = any((models / "MinerU2.5-Pro-2605-1.2B-GGUF").glob("*.gguf"))
     return {
-        "model": CLAUDE_MODEL,
+        "models": MODEL_NAMES,
         "claude": auth_status(),
         "ocr": {"basic": have_basic, "standard": have_basic and have_vlm},
         "mathjax": bool(shutil.which("node")) and (TOOLS_DIR / "node_modules" / "mathjax-full").exists(),
@@ -115,6 +116,19 @@ def resume_job(job_id: str):
         raise HTTPException(409, "任务正在进行中")
     if not job.pdf_path.exists():
         raise HTTPException(410, "原始 PDF 已不存在")
+    manager.enqueue(job)
+    return job.to_dict()
+
+
+@app.post("/api/jobs/{job_id}/finish")
+def finish_job(job_id: str):
+    """不再等额度恢复：没校对到的部分直接用 OCR 原文加程序整理，马上生成 EPUB。"""
+    job = get_job(job_id)
+    if job.status in ("running", "queued"):
+        raise HTTPException(409, "任务正在进行中")
+    if not job.pdf_path.exists():
+        raise HTTPException(410, "原始 PDF 已不存在")
+    job.options["finish_now"] = True
     manager.enqueue(job)
     return job.to_dict()
 

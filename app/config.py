@@ -12,17 +12,19 @@ LLM_CWD = DATA / "llm_cwd"          # 调用 Claude CLI 时用的空目录，避
 WEB_DIR = ROOT / "web"
 TOOLS_DIR = ROOT / "tools"
 
-# 校对模型：固定用 Opus 5.5，经本机 Claude Code 登录的订阅额度调用
-CLAUDE_MODEL = "claude-opus-5-5"
+# 校对模型：经本机 Claude Code 登录的订阅额度调用
+MODELS = {"haiku": "claude-haiku-5-5", "sonnet": "claude-sonnet-5-5", "opus": "claude-opus-5-5"}
+MODEL_NAMES = {"haiku": "Haiku 5.5", "sonnet": "Sonnet 5.5", "opus": "Opus 5.5"}
 
 HOST = os.environ.get("PDF2EPUB_HOST", "127.0.0.1")
 PORT = int(os.environ.get("PDF2EPUB_PORT", "8487"))
 
 DEFAULT_OPTIONS = {
     "tier": "standard",        # OCR 档位：basic / standard / advanced
-    "proofread": "vision",     # 校对方式：vision（对照扫描页图像）/ text（仅文本）/ off（不校对）
-    "effort": "medium",        # Opus 思考强度：low / medium / high
-    "concurrency": 3,          # 同时进行的校对请求数
+    "proofread": "fast",       # 校对方式：fast（只看文本，输出修改清单）/ careful（每页都对照扫描图）/ off（不校对）
+    "model": "sonnet",         # 校对模型：haiku / sonnet / opus
+    "concurrency": 4,          # 同时进行的校对请求数
+    "ocr_workers": "auto",     # 同时运行的 OCR 进程数：auto / 1 / 2 / 3
     "math": "mathml",          # 公式输出：mathml / svg
     "cover": True,             # 用第一页做封面
     "pages": "",               # 页码范围，如 "1-50"；空 = 全部
