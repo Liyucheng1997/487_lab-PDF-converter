@@ -9,7 +9,7 @@ import zipfile
 from pathlib import Path
 from urllib.parse import quote
 
-from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
+from fastapi import Body, FastAPI, File, Form, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse, PlainTextResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 
@@ -98,6 +98,55 @@ async def create_job(file: UploadFile = File(...), options: str = Form("{}")):
         raise
     job.size = size
     job.log(f"收到文件 {name}（{size / 1048576:.1f} MB）")
+    manager.enqueue(job)
+    return job.to_dict()
+
+
+@app.post("/api/jobs/local")
+def create_local_job(body: dict = Body(...)):
+    """直接转换本机上的 PDF（给 AI Reader 等本机程序用）：不上传、不复制，成品由调用方取走。
+
+    同一个文件以前转过（文件名、大小、页码范围都一样）就接着用那次的结果：
+    已经做完的 OCR 和校对不会重做，只重新生成 EPUB。
+    """
+    path = Path(str(body.get("path") or ""))
+    if not path.is_file() or path.suffix.lower() != ".pdf":
+        raise HTTPException(400, "找不到这个 PDF 文件")
+    try:
+        with open(path, "rb") as f:
+            if not f.read(1024).lstrip().startswith(b"%PDF"):
+                raise HTTPException(400, "这个文件不是有效的 PDF")
+    except OSError as e:
+        raise HTTPException(400, f"读不了这个文件：{e}") from None
+    opts = clean_options(json.dumps(body.get("options") or {}))
+    size = path.stat().st_size
+    ref = str(body.get("ref") or "")
+
+    def same(j) -> bool:
+        if (j.options.get("pages") or "") != opts["pages"]:
+            return False
+        if j.source and os.path.normcase(j.source) == os.path.normcase(str(path)):
+            return True
+        return j.filename == path.name and j.size == size
+
+    old = next((j for j in sorted(manager.jobs.values(), key=lambda j: j.created, reverse=True) if same(j)), None)
+    if old and body.get("reuse", True):
+        if old.status not in ("running", "queued"):
+            old.set_source(str(path), ref)
+            if not old.pdf_path.exists():
+                raise HTTPException(410, "原始 PDF 已不存在")
+            for k in ("math", "cover"):
+                old.options[k] = opts[k]
+            old.log("再次转换：沿用已有的 OCR 和校对结果")
+            manager.enqueue(old)
+        elif ref:
+            old.ref = ref
+        return {**old.to_dict(), "reused": True}
+
+    job = manager.create(path.name, opts)
+    job.set_source(str(path), ref)
+    job.size = size
+    job.log(f"转换本机文件 {path}（{size / 1048576:.1f} MB）")
     manager.enqueue(job)
     return job.to_dict()
 

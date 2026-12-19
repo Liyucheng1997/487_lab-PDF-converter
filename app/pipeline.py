@@ -596,7 +596,7 @@ def assemble_book(job, recs: list[dict], page_blocks: dict[int, list[B.Block]], 
         if raw_pages:
             job.log(f"⚠ 有 {raw_pages} 页没有经过模型校对（额度不足或请求失败），用的是 OCR 原文加程序整理")
             job.warnings += 1
-    return B.assemble(ordered)
+    return B.assemble(ordered, page_marks=True)
 
 
 # ---------------------------------------------------------------- 生成
@@ -615,6 +615,7 @@ def build_outputs(job, md: str, outline: dict, first_page: int) -> None:
     full_title = f"{title}：{outline['subtitle']}" if outline.get("subtitle") else title
     meta = BookMeta(title=full_title, author=outline.get("author", ""), publisher=outline.get("publisher", ""),
                     language=outline.get("language") or "zh-CN")
+    marked_md, md = md, B.strip_page_marks(md)      # 页码标记只进 EPUB，导出的 Markdown 里不要
     (job.dir / "book.md").write_text(md, encoding="utf-8")
 
     cover = None
@@ -628,7 +629,7 @@ def build_outputs(job, md: str, outline: dict, first_page: int) -> None:
         if old.is_file():
             old.unlink()
     epub_path = out_dir / f"{base}.epub"
-    stats = build_epub(md, job.dir / "ocr" / "images", epub_path, meta, cover=cover,
+    stats = build_epub(marked_md, job.dir / "ocr" / "images", epub_path, meta, cover=cover,
                        math_format=job.options.get("math", "mathml"), log=job.log)
     problems = validate_epub(epub_path)
     for p in problems[:10]:
@@ -653,7 +654,8 @@ def build_outputs(job, md: str, outline: dict, first_page: int) -> None:
     job.outputs = {"epub": epub_path.name, "md": md_zip.name}
     job.stats = {**stats, **getattr(job, "stats_proof", {})}
     job.progress("build", 1, 1)
-    job.log(f"完成：{stats['sections']} 个章节文件，{stats['toc_entries']} 条目录，{stats['images']} 张图，{stats['formulas']} 个公式")
+    job.log(f"完成：{stats['sections']} 个章节文件，{stats['toc_entries']} 条目录，{stats['images']} 张图，{stats['formulas']} 个公式，"
+            f"{stats['pages']} 个原书页码标记")
 
 
 def run_job(job) -> None:

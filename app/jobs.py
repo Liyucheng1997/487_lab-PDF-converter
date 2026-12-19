@@ -30,6 +30,8 @@ class Job:
         self.options.pop("effort", None)
         self.dir = JOBS_DIR / job_id
         self.pdf_path = self.dir / "source.pdf"
+        self.source = ""                # 直接转换本机上的 PDF（不复制）时的原文件路径
+        self.ref = ""                   # 调用方自己的标识（如 AI Reader 里的图书 id），原样带回
         self.status = "queued"          # queued / running / paused / done / error / canceled
         self.stage = ""
         self.message = "排队中"
@@ -52,6 +54,14 @@ class Job:
         self.registry = ProcRegistry()
         self._lock = threading.Lock()
         self._last_save = 0.0
+
+    def set_source(self, path: str, ref: str = ""):
+        """记下原文件位置。任务目录里没有 source.pdf 副本时，就直接读原文件。"""
+        self.source = path or ""
+        if ref:
+            self.ref = ref
+        if self.source and not (self.dir / "source.pdf").exists():
+            self.pdf_path = Path(self.source)
 
     # ---- 状态更新（由流水线线程调用）
     def touch(self, force: bool = False):
@@ -137,7 +147,7 @@ class Job:
             "stages": {s: {"done": v["done"], "total": v["total"]} for s, v in self.stages.items()},
             "page_count": self.page_count, "total_pages": self.total_pages, "options": self.options,
             "outputs": self.outputs, "stats": self.stats, "usage": self.usage, "warnings": self.warnings,
-            "size": self.size,
+            "size": self.size, "source": self.source, "ref": self.ref,
         }
 
     def save(self):
@@ -156,9 +166,10 @@ class Job:
         d = json.loads(path.read_text("utf-8"))
         job = cls(manager, d["id"], d["filename"], d.get("options") or {})
         for k in ("status", "stage", "message", "error", "pause_reason", "created", "page_count", "total_pages",
-                  "title", "author", "outputs", "stats", "usage", "warnings", "size", "elapsed", "paused_at"):
+                  "title", "author", "outputs", "stats", "usage", "warnings", "size", "elapsed", "paused_at", "ref"):
             if k in d:
                 setattr(job, k, d[k])
+        job.set_source(d.get("source") or "")
         for s, v in (d.get("stages") or {}).items():
             if s in job.stages:
                 job.stages[s].update({"done": v.get("done", 0), "total": v.get("total", 0)})
@@ -230,6 +241,11 @@ class JobManager:
 
         threading.Thread(target=rm, daemon=True).start()
         self.bump()
+
+    def shutdown(self):
+        """服务要退出了：停掉所有 OCR、校对子进程（任务下次可以从断点继续）。"""
+        for job in list(self.jobs.values()):
+            job.registry.kill_all()
 
     # ---- 后台线程
     def _worker(self):

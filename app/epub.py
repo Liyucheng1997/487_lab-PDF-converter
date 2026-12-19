@@ -22,6 +22,7 @@ from markdown_it import MarkdownIt
 from mdit_py_plugins.dollarmath import dollarmath_plugin
 from mdit_py_plugins.footnote import footnote_plugin
 
+from .blocks import PAGE_MARK_RE
 from .config import TOOLS_DIR
 
 XHTML_NS = "http://www.w3.org/1999/xhtml"
@@ -79,6 +80,8 @@ section.footnotes { font-size: 0.86em; line-height: 1.6; }
 section.footnotes ol { padding-left: 1.8em; }
 section.footnotes p, body.cjk section.footnotes p { text-indent: 0; }
 aside.footnote p, body.cjk aside.footnote p { text-indent: 0; }
+
+p.pb, body.cjk p.pb { margin: 0; height: 0; text-indent: 0; }
 
 body.cover { text-align: center; }
 body.cover img { max-width: 100%; max-height: 100%; }
@@ -289,6 +292,8 @@ class Renderer:
         self.math: list[dict] = []
         self.images: dict[str, Path] = {}     # epub 内文件名 -> 源文件
         self.missing_images: list[str] = []
+        self.page_anchors: dict[int, str] = {}     # 原书页码 -> "章节文件#pg-N"
+        self._file = ""
         md = MarkdownIt("commonmark", {"html": True, "xhtmlOut": True, "typographer": False})
         md.enable(["table", "strikethrough"])
         md.use(dollarmath_plugin, allow_labels=False, allow_space=True, allow_digits=True, double_inline=True)
@@ -302,7 +307,7 @@ class Renderer:
 
     # -- 公式先放占位符，全书渲染完后统一转换
     def _add_math(self, tex: str, display: bool) -> int:
-        tex, eqno = _clean_tex(tex)
+        tex, eqno = _clean_tex(PAGE_MARK_RE.sub("", tex))
         self.math.append({"tex": tex, "display": display, "eqno": eqno})
         return len(self.math) - 1
 
@@ -328,6 +333,7 @@ class Renderer:
 
     def render(self, md_text: str, file_name: str) -> tuple[str, list[tuple[int, str, str]]]:
         """渲染一个章节文件，返回 (XHTML 正文片段, [(级别, 标题文本, 锚点)])。"""
+        self._file = file_name
         tokens = self.md.parse(md_text, {})
         heads: list[tuple[int, str, str]] = []
         n = 0
@@ -363,13 +369,72 @@ class Renderer:
         self._figures(root)
         self._tables(root)
         self._footnotes(root)
+        self._page_marks(root)
         parts = []
         if root.text and root.text.strip():
             parts.append(f"<p>{html.escape(root.text.strip())}</p>")
         for child in root:
             parts.append(etree.tostring(child, encoding="unicode", method="xml"))
-        out = "\n".join(parts)
+        out = PAGE_MARK_RE.sub("", "\n".join(parts))      # 属性值里万一还有残留的标记
         return out.replace("data-epub-type=", "epub:type=")
+
+    # -- 原书页码标记 → 看不见的锚点 <span epub:type="pagebreak" id="pg-N"/>
+    def _anchor(self, num: str):
+        span = etree.Element("span")
+        n = int(num)
+        if n not in self.page_anchors:      # 同一页只留第一个锚点
+            self.page_anchors[n] = f"{self._file}#pg-{n}"
+            span.set("id", f"pg-{n}")
+            span.set("data-epub-type", "pagebreak")
+            span.set("role", "doc-pagebreak")
+            span.set("aria-label", str(n))
+        return span
+
+    def _page_marks(self, root):
+        # 单独成段的标记：并到后面那个块的开头（空段落在分栏排版里可能落到上一页的末尾）
+        for p in reversed(list(root.iter("p"))):
+            text = (p.text or "").strip()
+            if len(p) or not text or PAGE_MARK_RE.sub("", text):
+                continue
+            spans = [self._anchor(n) for n in PAGE_MARK_RE.findall(text)]
+            prev = p.getprevious()
+            if prev is not None and prev.tag in ("h1", "h2", "h3", "h4", "h5", "h6"):      # 这一页以标题开头
+                prev.extend(spans)
+                p.drop_tree()
+                continue
+            target = p.getnext()
+            while target is not None and target.tag in ("ul", "ol", "blockquote", "section", "aside", "dl"):
+                target = target[0] if len(target) else None
+            if target is None or not isinstance(target.tag, str) or target.tag in ("hr", "table", "img", "br"):
+                p.text = None
+                p.set("class", "pb")
+                p.extend(spans)
+                continue
+            spans[-1].tail = target.text
+            target.text = None
+            for i, s in enumerate(spans):
+                target.insert(i, s)
+            p.drop_tree()
+        # 段落中间的标记（跨页的段落）
+        for el in list(root.iter()):
+            if not isinstance(el.tag, str):
+                continue
+            if el.text and "\ue000" in el.text:
+                parts = PAGE_MARK_RE.split(el.text)
+                el.text = parts[0]
+                for k in range(1, len(parts), 2):
+                    s = self._anchor(parts[k])
+                    s.tail = parts[k + 1]
+                    el.insert(k // 2, s)
+            if el is not root and el.tail and "\ue000" in el.tail:
+                parts = PAGE_MARK_RE.split(el.tail)
+                el.tail = parts[0]
+                parent, at = el.getparent(), el.getparent().index(el)
+                for k in range(1, len(parts), 2):
+                    s = self._anchor(parts[k])
+                    s.tail = parts[k + 1]
+                    at += 1
+                    parent.insert(at, s)
 
     @staticmethod
     def _only_child(p, tag: str):
@@ -446,7 +511,8 @@ def _plain_text(inline_token) -> str:
             out.append(c.content)
         elif c.type == "softbreak":
             out.append(" ")
-    return re.sub(r"\s+", " ", "".join(out)).strip() or inline_token.content.strip()
+    text = "".join(out) or inline_token.content
+    return re.sub(r"\s+", " ", PAGE_MARK_RE.sub("", text)).strip()
 
 
 # ---------------------------------------------------------------- 打包
@@ -605,6 +671,10 @@ def build_epub(md_text: str, image_dir: Path, out_path: Path, meta: BookMeta, *,
         nav_body = f'<nav epub:type="toc" id="toc" role="doc-toc">\n<h1>目录</h1>\n{_nav_ol(toc, "")}\n</nav>'
         if not toc:
             nav_body = f'<nav epub:type="toc" id="toc"><h1>目录</h1><ol><li><a href="{files[0]["name"] if files else "nav.xhtml"}">正文</a></li></ol></nav>'
+        pages = sorted(r.page_anchors.items())
+        if pages:      # 原书页码表：阅读器用它显示“原书第 N 页”，并和原 PDF 对照翻页
+            rows = "\n".join(f'<li><a href="{href}">{n}</a></li>' for n, href in pages)
+            nav_body += f'\n<nav epub:type="page-list" id="page-list" hidden="hidden">\n<h2>原书页码</h2>\n<ol>\n{rows}\n</ol>\n</nav>'
         put("OEBPS/nav.xhtml", _page("目录", nav_body, lang, body_class, css="styles/book.css"))
         manifest.append('<item id="nav" href="nav.xhtml" media-type="application/xhtml+xml" properties="nav"/>')
 
@@ -643,6 +713,7 @@ def build_epub(md_text: str, image_dir: Path, out_path: Path, meta: BookMeta, *,
         "missing_images": r.missing_images,
         "formulas": len(r.math),
         "formula_failures": failed,
+        "pages": len(r.page_anchors),
     }
 
 

@@ -594,11 +594,26 @@ def typeset(blocks: list[Block]) -> None:
     mark_captions(blocks)
 
 
-def assemble(blocks: list[Block]) -> str:
-    """把全书的块拼成 Markdown：接续的段落并入上一段，脚注定义跟在所属段落之后。"""
+# 原书页码标记：正文里“从这里开始是原书第 N 页”。用私用区字符包着页码，Markdown 渲染时原样穿过，
+# 生成 EPUB 时换成看不见的锚点（阅读器靠它把 EPUB 和原 PDF 对上页），导出 Markdown 时去掉。
+PAGE_MARK = "\ue000{}\ue001"
+PAGE_MARK_RE = re.compile("\ue000(\\d+)\ue001")
+
+
+def strip_page_marks(md: str) -> str:
+    md = re.sub("(?m)^(?:\ue000\\d+\ue001)+\n+", "", md)
+    return PAGE_MARK_RE.sub("", md)
+
+
+def assemble(blocks: list[Block], page_marks: bool = False) -> str:
+    """把全书的块拼成 Markdown：接续的段落并入上一段，脚注定义跟在所属段落之后。
+
+    page_marks：在每一页内容开始的地方插入原书页码标记。
+    """
     out: list[str] = []
     pending_notes: list[str] = []
     last_text = -1                    # out 中最近一个正文段落的下标
+    cur_page = None
 
     def flush_notes():
         nonlocal last_text
@@ -610,17 +625,30 @@ def assemble(blocks: list[Block]) -> str:
     for b in blocks:
         if b.drop or not b.text.strip():
             continue
+        mark = ""
+        if page_marks and b.page != cur_page:
+            cur_page = b.page
+            mark = PAGE_MARK.format(b.page)
         if b.kind == "text" and b.join and last_text >= 0:
-            out[last_text] = join_text(out[last_text], b.text)
+            joined = join_text(out[last_text], b.text)
+            if mark:                  # 段落跨页：标记插在两页文字相接的位置
+                tail = b.text.lstrip()
+                at = len(joined) - len(tail) if joined.endswith(tail) else len(joined)
+                joined = joined[:at] + mark + joined[at:]
+            out[last_text] = joined
             pending_notes.extend(b.notes)
             continue
         if b.kind in ("text", "heading"):
             flush_notes()
+        if mark and b.kind != "heading":
+            out.append(mark)
         out.append(to_markdown(b))
         if b.kind == "text":
             last_text = len(out) - 1
         elif b.kind in ("heading", "list", "code", "table"):
             last_text = -1 if b.kind == "heading" else last_text
+        if mark and b.kind == "heading":      # 标题要留在章节文件的开头，标记放在它后面
+            out.append(mark)
         pending_notes.extend(b.notes)
     flush_notes()
     return re.sub(r"\n{3,}", "\n\n", "\n\n".join(out)).strip() + "\n"
